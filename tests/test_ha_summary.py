@@ -88,9 +88,10 @@ class HaSummaryUnit(unittest.TestCase):
         self.assertTrue(claude7["exhausted"])
         self.assertTrue(claude7["will_exhaust_before_reset"])
         self.assertEqual(claude7["reset_at"], "2023-11-15T22:13:20Z")
+        self.assertNotIn("claude_api_credit", summary)
         keys = set(_walk_keys(summary))
         allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
-                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS)
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_CREDIT_KEYS)
         self.assertTrue(keys <= allowed, keys - allowed)
         blob = json.dumps(summary)
         for banned in ("SECRET", "session_id", "status_detail", "/home/secret", "resume",
@@ -104,6 +105,29 @@ class HaSummaryUnit(unittest.TestCase):
         self.assertTrue(old["stale"])
         flagged = d.build_ha_summary({**SAMPLE_STATE, "stale": True}, age=0)
         self.assertTrue(flagged["stale"])
+
+    def test_claude_api_credit_allowlisted_and_optional(self):
+        credit = {
+            "source": "console_manual",
+            "grant_cents": 10_000,
+            "remaining_cents": 4_250,
+            "verified_at": "2025-06-15T11:00:00Z",
+            "expires_at": "2026-11-30T20:16:00+01:00",
+            "stale": False,
+            "expiry_status": "active",
+            "secret_path": "/home/secret",
+        }
+        summary = d.build_ha_summary({**SAMPLE_STATE, "claude_api_credit": credit}, age=1.0)
+        self.assertEqual(summary["schema"], 2)
+        self.assertEqual(summary["claude_api_credit"]["remaining_cents"], 4_250)
+        self.assertEqual(summary["claude_api_credit"]["expires_at"], "2026-11-30T20:16:00+01:00")
+        self.assertNotIn("secret_path", summary["claude_api_credit"])
+        keys = set(_walk_keys(summary))
+        allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_CREDIT_KEYS)
+        self.assertTrue(keys <= allowed, keys - allowed)
+        bad = d.build_ha_summary({**SAMPLE_STATE, "claude_api_credit": {"source": "x"}}, age=0)
+        self.assertNotIn("claude_api_credit", bad)
 
 
 class HaSummaryHttp(unittest.TestCase):
@@ -170,12 +194,12 @@ class HaSummaryHttp(unittest.TestCase):
             st.assert_not_called()
         self.assertEqual(status, 200)
         summary = json.loads(raw)
-        self.assertEqual(summary["schema"], 1)
+        self.assertEqual(summary["schema"], d.HA_SUMMARY_SCHEMA)
         self.assertEqual(summary["overall"], "warning")
         self.assertIn("quotas", summary)
         keys = set(_walk_keys(summary))
         allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
-                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS)
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_CREDIT_KEYS)
         self.assertTrue(keys <= allowed)
 
     def test_allowed_node_cannot_read_state_or_post(self):
@@ -195,7 +219,7 @@ class HaSummaryHttp(unittest.TestCase):
                 headers={"X-Forwarded-For": "100.84.133.100"})
             who.assert_called()
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(raw)["schema"], 1)
+        self.assertEqual(json.loads(raw)["schema"], d.HA_SUMMARY_SCHEMA)
 
     def test_stale_flag_from_cache_age(self):
         d._state_cache = (time.monotonic() - (d.HA_STALE_AFTER_SECONDS + 5),
@@ -218,6 +242,15 @@ class HaSummaryIdentity(unittest.TestCase):
             H({"Tailscale-User-Login": OTHER_NODE, "X-Forwarded-For": "100.64.0.1"}),
             "127.0.0.1", {"admins": [ADMIN], "ha_readonly_nodes": [HA_NODE]})
         self.assertIsNone(ident["role"])
+
+
+class ApiCreditDashboardMarkup(unittest.TestCase):
+    def test_page_has_separate_api_credit_card(self):
+        page = d.PAGE
+        self.assertIn('id="claude-api-credit"', page)
+        self.assertIn("function renderApiCredit", page)
+        self.assertIn("Oddělené od % kvóty předplatného", page)
+        self.assertNotIn("renderApiCredit(d.quotas", page)
 
 
 if __name__ == "__main__":

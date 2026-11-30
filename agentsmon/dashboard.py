@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import alerts, config, db, detect, keepalive, metrics, probe, plugins, quota, workqueue
+from . import alerts, api_credit, config, db, detect, keepalive, metrics, probe, plugins, quota, workqueue
 
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
@@ -262,11 +262,11 @@ TS_LOGIN, TS_NAME = "Tailscale-User-Login", "Tailscale-User-Name"
 ROLE_CS = {"admin": "správce", "viewer": "čtenář", "ha-readonly": "HA (jen čtení)"}
 AUTH_MODES = ("basic", "tailscale")
 _PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "Tailscale-Funnel-Request")
-HA_SUMMARY_SCHEMA = 1
+HA_SUMMARY_SCHEMA = 2
 HA_SUMMARY_PATH = "/api/ha/summary"
 HA_SUMMARY_KEYS = frozenset({
     "schema", "overall", "attention_count", "critical_count", "quotas", "agents", "services",
-    "queue", "generated_at", "stale",
+    "queue", "generated_at", "stale", "claude_api_credit",
 })
 HA_QUOTA_KEYS = frozenset({
     "provider", "window", "used_pct", "remaining_pct", "reset_at", "exhausted",
@@ -275,6 +275,10 @@ HA_QUOTA_KEYS = frozenset({
 HA_AGENT_KEYS = frozenset({"name", "model_label", "alive", "waiting"})
 HA_SERVICE_KEYS = frozenset({"name", "state", "sla_24h"})
 HA_QUEUE_KEYS = frozenset({"pending", "running", "blocked", "review"})
+HA_CREDIT_KEYS = frozenset({
+    "source", "grant_cents", "remaining_cents", "verified_at", "expires_on", "expires_at",
+    "stale", "expiry_status",
+})
 _whois_lock = threading.Lock()
 _whois_cache: dict[str, tuple[float, str | None]] = {}
 WHOIS_CACHE_SECONDS = 60.0
@@ -604,6 +608,21 @@ QUOTA_SECTION = r"""<template id="quota-table-tpl">
     </div>
   </section>
 </template>"""
+
+API_CREDIT_SECTION = (
+    '<section id="claude-api-credit" class="mb-6 api-credit-section" hidden '
+    'aria-label="Claude API kredit" data-svc="claude-api-credit">'
+    '<div class="svc-head flex items-center gap-2.5 mb-3 rounded-lg border px-3 py-2 '
+    'bg-white border-slate-200" role="button" tabindex="0" aria-expanded="true">'
+    '<span class="svc-dot h-3 w-3 rounded-full bg-slate-300 shrink-0" aria-hidden="true"></span>'
+    '<h2 class="text-base font-semibold">Claude API kredit</h2>'
+    '<span class="agents-count api-credit-status ml-auto text-sm font-medium text-slate-400"></span>'
+    '<span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="sbalit / rozbalit" '
+    'aria-hidden="true">▾</span>'
+    '</div>'
+    '<div class="svc-body"><div class="api-credit-card"></div></div>'
+    '</section>'
+)
 
 
 QUEUE_SECTION = '<section id="fronta" class="mb-6 queue-section" data-svc="fronta" hidden aria-label="Fronta práce"><div class="svc-head flex items-center gap-2.5 mb-3 rounded-lg border px-3 py-2 bg-white border-slate-200" role="button" tabindex="0" aria-expanded="true"><span class="svc-dot h-3 w-3 rounded-full bg-slate-300 shrink-0" aria-hidden="true"></span><h2 class="text-base font-semibold">Fronta práce</h2><span class="agents-count ml-auto text-sm font-medium text-slate-400">načítání…</span><span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="sbalit / rozbalit" aria-hidden="true">▾</span></div><div class="svc-body"><div class="q-bar"><div class="q-counters flex flex-wrap items-center gap-1" role="group" aria-label="Filtr podle stavu"></div><a class="q-gh q-link" hidden target="_blank" rel="noopener noreferrer">GitHub ↗</a></div><div class="q-tabs" role="tablist" aria-label="Pohled na frontu práce"></div><p class="q-note" role="status" hidden></p><div id="q-panel" role="tabpanel" aria-label="Položky fronty práce"><ul class="q-list" role="list"><li class="q-empty">načítání…</li></ul><button type="button" class="queue-more" hidden></button></div></div></section>'
@@ -963,6 +982,14 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var
 .quota-cards{align-items:stretch}.quota-card{height:100%}.provider-status{white-space:nowrap;max-width:none;flex-shrink:0}.qc-name{text-wrap:initial}.plan-label{margin-top:2px}.qc-actions{margin-top:auto}.qc-note{font-size:12px;color:var(--muted);border:0;background:transparent}.qc-note summary{color:var(--muted)!important}.pod{font-size:12px}.pod-body{overflow-wrap:anywhere}.q-tabs{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;gap:4px;padding:4px;background:var(--track);border-radius:12px}.q-tab{white-space:nowrap;flex:0 0 auto;border:0;border-radius:8px;padding:8px 10px}.q-tab[aria-selected="true"]{background:var(--card);color:var(--tx)}.q-title a,.q-title .q-tt{display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5;min-height:0}.q-num:empty,.q-pr:empty,.q-who:empty{display:none}.q-title{flex:1 1 calc(100% - 64px)}.q-extra .pod{width:100%}.q-counters{gap:2px}.q-sep{display:none}.q-item{gap:8px 12px}.q-badge{white-space:nowrap}
 .agent-rows tr{display:grid!important;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:12px!important}.agent-rows td{padding:0!important;min-width:0;max-width:100%}.agent-rows td:first-child{font-size:14px}.agent-rows td:nth-child(2){text-align:right}.agent-rows td:nth-child(3){grid-column:1;font-size:12px}.agent-rows td:nth-child(4){grid-column:1}.agent-rows td:nth-child(5){grid-column:2;grid-row:2 / span 2;justify-self:end;align-self:center}.agent-rows td:last-child{grid-column:1 / -1;justify-self:end}.agent-rows td:empty{display:none}.agent-rows td::before{display:none!important}.agent-rows .agent-name{min-height:44px}.agent-rows .acct-chip{font-size:12px;max-width:190px}.agents-note:empty{display:none}.st-wait{background:transparent!important;color:var(--warn)!important}.svc-nm{font-size:14px}.svc-row{gap:8px}.attn-more{padding:8px 12px;border:1px solid var(--line);border-radius:10px}.attn-item[hidden]{display:none}.attn-list{grid-template-columns:1fr}.attn-text{min-width:150px}.attn-link{margin-left:40px}.layout{gap:24px}.col-side{display:flex;flex-direction:column}.col-side #fronta{order:0}.col-side #agenti{order:1}.col-side #plugin-agent-tables{order:2}.col-side #services{order:3}
 .credit-remaining{font-size:16px;color:var(--tx);margin-bottom:6px}.credit-pace{display:block;margin:10px 0}.qc-note summary{font-weight:400}.quota-card .pod{margin-top:auto}
+.api-credit-section .api-credit-card{padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--card);display:flex;flex-direction:column;gap:6px}
+.api-credit-section .api-credit-remaining{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--tx)}
+.api-credit-section .api-credit-grant,.api-credit-section .api-credit-expiry,.api-credit-section .api-credit-verified{font-size:13px;color:var(--muted)}
+.api-credit-section .api-credit-note{font-size:12px;color:var(--muted);margin-top:4px}
+.api-credit-section[data-tone="bad"] .svc-dot{background:#f43f5e}
+.api-credit-section[data-tone="warn"] .svc-dot{background:#f59e0b}
+.api-credit-section[data-tone="ok"] .svc-dot{background:#10b981}
+.api-credit-section[data-tone="info"] .svc-dot{background:#94a3b8}
 @media(min-width:1100px){.layout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px}.overview{padding:20px;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px}.overview-chips{grid-column:1/-1}.overview-info{margin-left:124px}.status-ring{flex-basis:108px;height:108px}.hero-title{font-size:20px}.quota-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.hero-top{align-items:center;gap:12px} .overview .status-ring{flex-basis:108px;height:108px}.hero-copy p{font-size:12px}.attn-list{grid-template-columns:repeat(2,minmax(0,1fr))}.attn-item{align-content:start}.attn-text{min-width:140px}.attn-link{margin-top:auto}#hero-resets{border-top:0;border-left:1px solid var(--line);padding:0 0 0 16px}#hero-resets ol{display:grid;gap:4px}#hero-resets li{display:block;border-left:2px solid var(--line);padding-left:10px}#hero-resets b{display:block;margin-top:4px}}
 @media(min-width:700px) and (max-width:1099px){.layout{display:flex}.quota-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:699px){.overview-chip{font-size:12px}.provider-avatar{width:34px;height:34px;border-radius:10px}.qc-head{gap:8px}.qc-name{font-size:15px}.quota-card{padding:16px}.overview-info{margin-left:108px}.hero-title{font-size:19px}.hero-copy p{font-size:12px}.attn-text{min-width:180px}.agent-rows .acct-chip{max-width:155px}}
@@ -1564,6 +1591,43 @@ function renderWindow(x){
   return `<div class="limit-row ${tone}"><div class="limit-ring" role="img" aria-label="${esc(m.aria)}" style="--remaining:${m.remShow}%"><span>${m.unavail?"–":esc(fmtPct(Math.round(m.remShow)))}</span></div>`+
     `<div class="limit-copy"><b>${esc(czLabel(b.label||winType(b,x.c)))}</b><p class="limit-reset">${reset?"↻ "+esc(reset):m.unavail?"Obnova není dostupná":"Obnova není určena"}</p><p class="verdict ${tone}">${esc(verdict)}</p></div></div>`;
 }
+function fmtUsdCents(cents){
+  return (Number(cents)/100).toLocaleString(LOCALE,{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+function renderApiCredit(c){
+  const root=document.getElementById("claude-api-credit");
+  if(!root) return;
+  if(!c||c.source!=="console_manual"){ root.hidden=true; root.removeAttribute("data-tone"); return; }
+  root.hidden=false;
+  const statusEl=root.querySelector(".api-credit-status");
+  const card=root.querySelector(".api-credit-card");
+  const labels={active:"Platný",expiring_today:"Vyprší dnes",expired:"Vypršel",unknown:"Expirace neznámá"};
+  let status=labels[c.expiry_status]||labels.unknown;
+  if(c.stale) status=(c.expiry_status==="expired"?status:status)+" · zastaralé";
+  if(c.remaining_cents===0&&c.expiry_status!=="expired") status="Zůstatek 0 · "+status;
+  let tone="ok";
+  if(c.expiry_status==="expired") tone="bad";
+  else if(c.stale||c.expiry_status==="expiring_today"||c.remaining_cents===0) tone="warn";
+  else if(c.expiry_status==="unknown") tone="info";
+  root.dataset.tone=tone;
+  if(statusEl) statusEl.textContent=status;
+  let expiryTxt="bez údaje o expiraci";
+  if(c.expires_at){
+    const t=Date.parse(c.expires_at);
+    expiryTxt=Number.isFinite(t)
+      ?new Date(t).toLocaleString(LOCALE,{timeZone:"Europe/Prague",day:"numeric",month:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit"})
+      :String(c.expires_at);
+  }else if(c.expires_on){
+    expiryTxt=String(c.expires_on);
+  }
+  const verified=c.verified_at?(()=>{const t=Date.parse(c.verified_at);return Number.isFinite(t)?formatLocalDate(t/1000):String(c.verified_at);})():"—";
+  card.innerHTML=
+    `<p class="api-credit-remaining">zbývá <b>$${esc(fmtUsdCents(c.remaining_cents))}</b></p>`+
+    `<p class="api-credit-grant">z grantu $${esc(fmtUsdCents(c.grant_cents))} · ruční snapshot z Console</p>`+
+    `<p class="api-credit-expiry">platnost do ${esc(expiryTxt)}</p>`+
+    `<p class="api-credit-verified">ověřeno ${esc(verified)}</p>`+
+    `<p class="api-credit-note">Oddělené od % kvóty předplatného — bez automatického resetu.</p>`;
+}
 function creditMeta(wins){
   const m=Object.assign({},...wins.map(x=>x.b.meta||{}));
   if(m.spent_usd==null) return "";
@@ -2071,6 +2135,7 @@ async function refresh(){
     const agentsOk=(d.agents||[]).every(a=>a.alive&&!a.needs_login&&!a.waiting&&a.state!=="pending");
     autoCollapseSection(agentsRoot,"agents",0,agentsOk);
     try{ if(sectionChanged("queue",d.queue)) renderQueue(d.queue); }catch(err){ console.error("queue",err); }
+    if(sectionChanged("claude_api_credit",d.claude_api_credit)) renderApiCredit(d.claude_api_credit||null);
     const allTables=d.agent_tables||[];
     syncTables(document.getElementById("plugin-agent-tables"), allTables.filter(t=>t.kind!=="quota"), allTables, d);
     syncTables(document.getElementById("plugin-tables"), allTables.filter(t=>t.kind==="quota"), allTables, d);
@@ -2182,6 +2247,7 @@ PAGE=PAGE.replace('AGENT_TABLES_MAIN',
         .replace('NOTE','')
         .replace('data-svc="agents"','id="agenti" data-svc="agents"')+
     '<div id="plugin-agent-tables"></div>').replace('AGENT_TABLES_SIDE',
+    API_CREDIT_SECTION+
     '<div id="plugin-tables"></div><div id="quota-loading-cards" class="quota-cards" role="status" aria-label="Načítání kvót"></div>'
     '<div id="plugin-loading" role="status" hidden class="mb-4 border border-slate-200 bg-slate-50 text-slate-600 rounded-lg p-3">'
     'Načítám kvóty a data pluginů…</div><div id="plugin-errors"></div>').replace('AGENT_TABLES_TEMPLATES',
@@ -2651,6 +2717,23 @@ def _iso_utc(ts) -> str | None:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _ha_claude_api_credit(data: dict) -> dict | None:
+    """Allowlisted Claude API credit block; omit when absent or not a projected snapshot."""
+    raw = data.get("claude_api_credit")
+    if not isinstance(raw, dict) or raw.get("source") != "console_manual":
+        return None
+    if type(raw.get("grant_cents")) is not int or type(raw.get("remaining_cents")) is not int:
+        return None
+    if not isinstance(raw.get("verified_at"), str):
+        return None
+    out = {k: raw[k] for k in HA_CREDIT_KEYS if k in raw}
+    if type(out.get("stale")) is not bool:
+        out["stale"] = bool(raw.get("stale"))
+    if out.get("expiry_status") not in ("unknown", "active", "expiring_today", "expired"):
+        out["expiry_status"] = "unknown"
+    return out
+
+
 def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dict:
     """Stable allowlisted JSON for Home Assistant REST sensors (no actions, paths, or secrets)."""
     now = time.time() if now is None else now
@@ -2727,7 +2810,7 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
     gen = data.get("time")
     generated_at = _iso_utc(gen) if type(gen) in (int, float) else _iso_utc(now)
     stale = bool(data.get("stale") or data.get("loading") or age > HA_STALE_AFTER_SECONDS)
-    return {
+    out = {
         "schema": HA_SUMMARY_SCHEMA,
         "overall": level,
         "attention_count": int(attention_count),
@@ -2744,6 +2827,10 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
         "generated_at": generated_at,
         "stale": stale,
     }
+    credit = _ha_claude_api_credit(data)
+    if credit is not None:
+        out["claude_api_credit"] = credit
+    return out
 
 
 def ha_summary_bytes(clock=time.monotonic, now: float | None = None) -> bytes:
@@ -2807,6 +2894,15 @@ def _state_data() -> dict:
             "plugin_loading": extra.get('loading', False),
             "core": core_status(), "services": services,
             "queue": workqueue.get(cfg)}
+    try:
+        from zoneinfo import ZoneInfo
+        _now_dt = datetime.now(timezone.utc)
+        _local_today = datetime.now(ZoneInfo(LOCAL_TZ)).date()
+        _credit = api_credit.load_projected(config.state_dir(), now=_now_dt, local_today=_local_today)
+        if _credit is not None:
+            data["claude_api_credit"] = _credit
+    except Exception:
+        pass
     try:
         assign_agent_work(agents, data["queue"])
     except Exception:                             # a queue quirk must never break /api/state
