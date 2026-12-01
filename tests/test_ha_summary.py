@@ -338,3 +338,17 @@ class QuotaFreshnessTableRefresh(unittest.TestCase):
         old = d.HA_QUOTA_STALE_AFTER_SECONDS + 5
         self.assertTrue(d._quota_row_freshness(self._table(True, old), "Codex", "5h")[0])
         self.assertTrue(d._quota_row_freshness(self._table(False, 10, "STALE"), "Codex", "5h")[0])
+
+
+class QuotaFreshnessSlowProviders(unittest.TestCase):
+    """Providers polled every 5 min (Claude) must not flap stale between polls."""
+
+    def _t(self, age):
+        return [{"rows": [{"name": "Claude", "age": age, "cells": {"w": {"bars": [
+            {"label": "Claude 5h", "percent": 9.0, "remaining": 91.0, "state": "OK"}]}}}]}]
+
+    def test_five_minute_poll_age_is_fresh(self):
+        self.assertFalse(d._quota_row_freshness(self._t(299), "Claude", "Claude 5h")[0])
+
+    def test_quarter_hour_without_update_is_stale(self):
+        self.assertTrue(d._quota_row_freshness(self._t(16 * 60), "Claude", "Claude 5h")[0])
