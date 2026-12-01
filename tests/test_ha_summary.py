@@ -90,8 +90,11 @@ class HaSummaryUnit(unittest.TestCase):
         self.assertEqual(claude7["reset_at"], "2023-11-15T22:13:20Z")
         keys = set(_walk_keys(summary))
         allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
-                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS)
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_RESERVE_KEYS)
         self.assertTrue(keys <= allowed, keys - allowed)
+        self.assertEqual(summary["reserves"], [])
+        self.assertIn("stale", claude7)
+        self.assertFalse(claude7["stale"])
         blob = json.dumps(summary)
         for banned in ("SECRET", "session_id", "status_detail", "/home/secret", "resume",
                        "health_url", "cwd", "restart"):
@@ -104,6 +107,101 @@ class HaSummaryUnit(unittest.TestCase):
         self.assertTrue(old["stale"])
         flagged = d.build_ha_summary({**SAMPLE_STATE, "stale": True}, age=0)
         self.assertTrue(flagged["stale"])
+
+    def test_reserves_and_quota_stale_age_stable_within_minute(self):
+        state = {
+            **SAMPLE_STATE,
+            "agent_tables": [{
+                "id": "quotas", "kind": "quota", "rows": [
+                    {"name": "Claude", "age": 40 * 3600 + 45, "cells": {"w": {"bars": [
+                        {"label": "5h", "percent": 40.0, "remaining": 60.0, "state": "STALE",
+                         "reset_at": 1_700_003_600},
+                        {"label": "7d", "percent": 20.0, "remaining": 80.0, "state": "STALE",
+                         "reset_at": 1_700_086_400}]}},
+                     "reserves": [{
+                         "kind": "reset", "provider": "claude", "label": "Claude limit reset",
+                         "count": 1, "remaining_usd": None, "initial_usd": None,
+                         "expires_at": "2026-12-05T08:00:00Z", "actionable_by": "owner",
+                         "estimate": False,
+                     }]},
+                    {"name": "Codex", "age": 12, "cells": {"w": {"bars": [
+                        {"label": "5h", "percent": 44.0, "remaining": 56.0, "reset_at": 1_700_003_600}]}},
+                     "reserves": [{
+                         "kind": "reset", "provider": "codex", "label": "Codex resets",
+                         "count": 2, "remaining_usd": None, "initial_usd": None,
+                         "expires_at": "2026-12-12T00:00:00Z", "actionable_by": "agent",
+                         "estimate": False,
+                     }]},
+                ],
+            }],
+            "reserves": d.collect_reserves([{
+                "rows": [
+                    {"reserves": [{
+                        "kind": "reset", "provider": "claude", "label": "Claude limit reset",
+                        "count": 1, "remaining_usd": None, "initial_usd": None,
+                        "expires_at": "2026-12-05T08:00:00Z", "actionable_by": "owner",
+                        "estimate": False,
+                    }]},
+                    {"reserves": [{
+                        "kind": "credit", "provider": "anthropic_api_credit",
+                        "label": "Claude API kredit", "count": None,
+                        "remaining_usd": 100.0, "initial_usd": 100.0,
+                        "expires_at": "2026-12-30T19:16:00Z", "actionable_by": "agent",
+                        "estimate": True,
+                    }]},
+                    {"reserves": [{
+                        "kind": "reset", "provider": "codex", "label": "Codex resets",
+                        "count": 2, "remaining_usd": None, "initial_usd": None,
+                        "expires_at": "2026-12-12T00:00:00Z", "actionable_by": "agent",
+                        "estimate": False,
+                    }]},
+                ],
+            }]),
+        }
+        a = d.build_ha_summary(state, age=1.0, now=1_700_000_100)
+        b = d.build_ha_summary(state, age=1.0, now=1_700_000_140)
+        self.assertEqual(a["schema"], 1)
+        self.assertEqual(a["schema"], d.HA_SUMMARY_SCHEMA)
+        self.assertEqual({q["provider"] for q in a["quotas"]} & {"Claude", "Codex"}, {"Claude", "Codex"})
+        claude5 = next(q for q in a["quotas"] if q["provider"] == "Claude" and q["window"] == "5h")
+        claude5_b = next(q for q in b["quotas"] if q["provider"] == "Claude" and q["window"] == "5h")
+        self.assertTrue(claude5["stale"])
+        self.assertEqual(claude5["age_s"], 40 * 3600)
+        self.assertEqual(claude5["age_s"] % 60, 0)
+        self.assertEqual(claude5["age_s"], claude5_b["age_s"])
+        self.assertEqual(a["reserves"], b["reserves"])
+        self.assertEqual(
+            {(r["kind"], r["provider"], r.get("count"), r.get("remaining_usd"), r.get("estimate"))
+             for r in a["reserves"]},
+            {("reset", "claude", 1, None, False),
+             ("credit", "anthropic_api_credit", None, 100.0, True),
+             ("reset", "codex", 2, None, False)},
+        )
+        # Additive: legacy keys still present and schema stays 1.
+        for key in ("schema", "overall", "quotas", "agents", "services", "queue",
+                    "generated_at", "stale", "attention_count", "critical_count"):
+            self.assertIn(key, a)
+        keys = set(_walk_keys(a))
+        allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_RESERVE_KEYS)
+        self.assertTrue(keys <= allowed, keys - allowed)
+
+    def test_collect_reserves_drops_invalid_and_caps(self):
+        from agentsmon import plugins
+        good = {
+            "kind": "reset", "provider": "codex", "label": "Codex", "count": 1,
+            "remaining_usd": None, "initial_usd": None, "expires_at": None,
+            "actionable_by": "agent", "estimate": False,
+        }
+        tables = [{"rows": [
+            {"reserves": [good, {"kind": "nope"}, {**good, "provider": ""}, *(dict(good, count=i) for i in range(12))]},
+            {"reserves": "bad"},
+        ]}]
+        got = d.collect_reserves(tables)
+        self.assertTrue(all(r["provider"] == "codex" for r in got))
+        self.assertLessEqual(len(got), 50)
+        self.assertEqual(plugins.reserves_list([good, {"kind": "x"}, good] + [dict(good, count=i) for i in range(20)]),
+                         [plugins.reserve_item(good)] * 2 + [plugins.reserve_item(dict(good, count=i)) for i in range(8)])
 
 
 class HaSummaryHttp(unittest.TestCase):
@@ -175,8 +273,9 @@ class HaSummaryHttp(unittest.TestCase):
         self.assertIn("quotas", summary)
         keys = set(_walk_keys(summary))
         allowed = (d.HA_SUMMARY_KEYS | d.HA_QUOTA_KEYS | d.HA_AGENT_KEYS |
-                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS)
+                   d.HA_SERVICE_KEYS | d.HA_QUEUE_KEYS | d.HA_RESERVE_KEYS)
         self.assertTrue(keys <= allowed)
+        self.assertIn("reserves", summary)
 
     def test_allowed_node_cannot_read_state_or_post(self):
         self.assertEqual(self.req("GET", "/api/state", login=HA_NODE)[0], 403)

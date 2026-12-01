@@ -23,7 +23,14 @@ import time
 API_VERSION=1
 ID=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 PUBLIC_FIELDS={'id','name','kind','label','vendor','alive','session_id','age','port','latency_ms','tmux_session','account'}
-ROW_FIELDS=PUBLIC_FIELDS | {'status','status_detail','telegram_bot','telegram_url','name_color','metadata_error','row_actions','cells','actions_locked'}
+ROW_FIELDS=PUBLIC_FIELDS | {
+    'status','status_detail','telegram_bot','telegram_url','name_color','metadata_error',
+    'row_actions','cells','actions_locked','reserves','limit_resets','estimate',
+}
+RESERVE_KINDS=frozenset({'reset','credit'})
+RESERVE_ACTIONABLE=frozenset({'agent','owner'})
+RESERVE_MAX=10
+RESERVE_STR_LIMIT=60
 
 
 def ident(value):
@@ -118,6 +125,80 @@ def bar_meta(value):
     return out
 
 
+def _reserve_str(value):
+    if value is None:
+        return None
+    if not isinstance(value,str):
+        raise ValueError('Invalid reserve text')
+    return text(value,RESERVE_STR_LIMIT)
+
+
+def _reserve_money(value):
+    if value is None:
+        return None
+    if type(value) not in (int,float) or isinstance(value,bool) or not math.isfinite(value):
+        raise ValueError('Invalid reserve money')
+    return float(value)
+
+
+def reserve_item(raw):
+    """One banked reset / API-credit reserve; raises on invalid shape."""
+    if not isinstance(raw,dict):
+        raise ValueError('Invalid reserve')
+    kind=raw.get('kind')
+    if kind not in RESERVE_KINDS:
+        raise ValueError('Invalid reserve kind')
+    actionable=raw.get('actionable_by')
+    if actionable not in RESERVE_ACTIONABLE:
+        raise ValueError('Invalid reserve actionable_by')
+    estimate=raw.get('estimate')
+    if type(estimate) is not bool:
+        raise ValueError('Invalid reserve estimate')
+    count=raw.get('count')
+    if count is not None:
+        if type(count) is not int or isinstance(count,bool) or count<0:
+            raise ValueError('Invalid reserve count')
+    out={
+        'kind':kind,
+        'provider':_reserve_str(raw.get('provider')) or '',
+        'label':_reserve_str(raw.get('label')) or '',
+        'count':count,
+        'remaining_usd':_reserve_money(raw.get('remaining_usd')),
+        'initial_usd':_reserve_money(raw.get('initial_usd')),
+        'expires_at':_reserve_str(raw.get('expires_at')),
+        'actionable_by':actionable,
+        'estimate':estimate,
+    }
+    if not out['provider'] or not out['label']:
+        raise ValueError('Invalid reserve identity')
+    return out
+
+
+def reserves_list(value):
+    """Validate ``reserves``; drop bad items, keep at most ``RESERVE_MAX``."""
+    if not isinstance(value,list):
+        raise ValueError('Invalid reserves')
+    out=[]
+    for item in value:
+        if len(out)>=RESERVE_MAX:
+            break
+        try:
+            out.append(reserve_item(item))
+        except ValueError:
+            continue
+    return out
+
+
+def limit_resets_value(raw):
+    """Optional Claude manual resets: ``{count: int, expires_at: ISO|None}``."""
+    if not isinstance(raw,dict) or set(raw)-{'count','expires_at'}:
+        raise ValueError('Invalid limit_resets')
+    count=raw.get('count')
+    if type(count) is not int or isinstance(count,bool) or count<0:
+        raise ValueError('Invalid limit_resets count')
+    return {'count':count,'expires_at':_reserve_str(raw.get('expires_at'))}
+
+
 def row(raw, plugin):
     if set(raw)-ROW_FIELDS: raise ValueError('Unknown row field')
     out={'id':ident(raw['id']),'name':text(raw['name'],240),'alive':raw['alive'],'actions':False,'plugin':plugin}
@@ -127,6 +208,13 @@ def row(raw, plugin):
         elif k in ('metadata_error','actions_locked'):
             if type(v) is not bool: raise ValueError('Invalid flag')
             out[k]=v
+        elif k=='estimate':
+            if type(v) is not bool: raise ValueError('Invalid estimate')
+            out[k]=v
+        elif k=='reserves':
+            out[k]=reserves_list(v)
+        elif k=='limit_resets':
+            out[k]=limit_resets_value(v)
         elif k=='row_actions':
             actions=[]; seen=set()
             for a in objects(v,8):

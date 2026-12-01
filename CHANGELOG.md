@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Quotas: plugin rows may emit structured ``reserves`` / ``limit_resets`` / ``estimate``;
+  dashboard collects them into a compact „Rezervy“ line; HA ``/api/ha/summary`` adds
+  ``reserves`` and per-quota ``stale`` / ``age_s`` (minute-stable) without bumping schema.
 - Dashboard UX (#102): header is one status sentence + counts (no quota chips / „Nejbližší obnovy“);
   „K řešení“ is the sole problem list (deduped by source+window); quotas are one row per provider
   with edge accounts collapsed under „+ další“; agents/services stay compact when healthy.
