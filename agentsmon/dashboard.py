@@ -2728,7 +2728,6 @@ def _quota_row_freshness(tables, source: str, label: str) -> tuple[bool, int | N
     for table in tables or []:
         if not isinstance(table, dict):
             continue
-        table_stale = bool(table.get("stale"))
         for row in table.get("rows") or []:
             if not isinstance(row, dict) or str(row.get("name") or "") != source:
                 continue
@@ -2741,15 +2740,15 @@ def _quota_row_freshness(tables, source: str, label: str) -> tuple[bool, int | N
                     if str(bar.get("label") or "") != label:
                         continue
                     state = str(bar.get("state") or "").upper()
+                    # table["stale"] only means "served while a refresh runs"; it says nothing
+                    # about the age of this row's data, so it must not flap the flag.
                     stale = bool(
-                        table_stale
-                        or state in ("STALE", "ZASTARALÉ")
+                        state in ("STALE", "ZASTARALÉ")
                         or (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
                     )
                     return stale, age_s
             stale = bool(
-                table_stale
-                or (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
+                (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
             )
             return stale, age_s
     return False, None

@@ -321,3 +321,20 @@ class HaSummaryIdentity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuotaFreshnessTableRefresh(unittest.TestCase):
+    """A table that is being refreshed (`stale: true`) must not flap fresh quota rows to stale."""
+
+    def _table(self, table_stale, age, state="OK"):
+        return [{"stale": table_stale, "rows": [{"name": "Codex", "age": age, "cells": {"w": {"bars": [
+            {"label": "5h", "percent": 24.0, "remaining": 76.0, "state": state}]}}}]}]
+
+    def test_table_refresh_flag_does_not_mark_fresh_row_stale(self):
+        self.assertEqual(d._quota_row_freshness(self._table(True, 59.2), "Codex", "5h"), (False, 0))
+        self.assertEqual(d._quota_row_freshness(self._table(None, 59.2), "Codex", "5h"), (False, 0))
+
+    def test_old_or_stale_bar_still_stale(self):
+        old = d.HA_QUOTA_STALE_AFTER_SECONDS + 5
+        self.assertTrue(d._quota_row_freshness(self._table(True, old), "Codex", "5h")[0])
+        self.assertTrue(d._quota_row_freshness(self._table(False, 10, "STALE"), "Codex", "5h")[0])
