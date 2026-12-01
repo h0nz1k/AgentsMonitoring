@@ -2498,7 +2498,9 @@ BACKGROUND_REFRESH_SECONDS = 30
 #: HA summary ``stale`` when cache age exceeds twice the idle background refresh interval.
 HA_STALE_AFTER_SECONDS = 2 * BACKGROUND_REFRESH_SECONDS
 #: Per-quota row older than 3× refresh (or bar/table STALE) → ``quotas[].stale`` in HA summary.
-HA_QUOTA_STALE_AFTER_SECONDS = 3 * BACKGROUND_REFRESH_SECONDS
+# Fallback only: plugins mark their own bars STALE per provider poll interval (Claude polls every
+# 5 min), so the dashboard age check must exceed the slowest healthy poll.
+HA_QUOTA_STALE_AFTER_SECONDS = 15 * 60
 #: Only after this many consecutive background rebuild failures (with a stale cache) do we
 #: surface „Stav se nepodařilo obnovit“. A slow/timeouting plugin alone must not flip overall.
 STATE_REBUILD_FAIL_LIMIT = 3
