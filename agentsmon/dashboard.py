@@ -266,11 +266,15 @@ HA_SUMMARY_SCHEMA = 1
 HA_SUMMARY_PATH = "/api/ha/summary"
 HA_SUMMARY_KEYS = frozenset({
     "schema", "overall", "attention_count", "critical_count", "quotas", "agents", "services",
-    "queue", "generated_at", "stale",
+    "queue", "generated_at", "stale", "reserves",
 })
 HA_QUOTA_KEYS = frozenset({
     "provider", "window", "used_pct", "remaining_pct", "reset_at", "exhausted",
-    "will_exhaust_before_reset",
+    "will_exhaust_before_reset", "stale", "age_s",
+})
+HA_RESERVE_KEYS = frozenset({
+    "kind", "provider", "label", "count", "remaining_usd", "initial_usd",
+    "expires_at", "actionable_by", "estimate",
 })
 HA_AGENT_KEYS = frozenset({"name", "model_label", "alive", "waiting"})
 HA_SERVICE_KEYS = frozenset({"name", "state", "sla_24h"})
@@ -599,6 +603,7 @@ QUOTA_SECTION = r"""<template id="quota-table-tpl">
       <span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="sbalit / rozbalit" aria-hidden="true">▾</span>
     </div>
     <div class="svc-body">
+      <p class="quota-reserves" hidden></p>
       <ul class="quota-cards" role="list"></ul>
       <details class="pod qc-note mt-1" data-key="quota-note" hidden><summary>Poznámka ke kvótám</summary><p class="pod-body agents-note" style="list-style:none;padding-left:0"></p></details>
     </div>
@@ -679,6 +684,8 @@ a.acct-chip:hover,a.acct-chip:focus-visible{border-color:#38bdf8;outline:2px sol
 .acct-chip .acct-win{font-variant-numeric:tabular-nums}
 .acct-chip.warn{border-color:#fcd34d;background:#fffbeb;color:#92400e}
 .acct-chip.err{border-color:#fda4af;background:#fff1f2;color:#be123c}
+.quota-reserves{margin:0 0 .65rem;padding:.45rem .7rem;border-radius:.5rem;border:1px solid #e2e8f0;background:#f8fafc;color:#334155;font-size:13px;line-height:1.4}
+.quota-reserves[hidden]{display:none!important}
 .quota-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr));gap:.75rem;list-style:none;margin:0;padding:0}
 .quota-card{display:flex;flex-direction:column;gap:.35rem;min-width:0;padding:.65rem .8rem;border:1px solid #e2e8f0;border-radius:.5rem;background:#fff;scroll-margin:1rem;transition:box-shadow .3s ease}
 .quota-card.exhausted{border-color:#fda4af}
@@ -893,6 +900,7 @@ a.acct-chip:hover,a.acct-chip:focus-visible{border-color:#38bdf8;outline:2px sol
 :root[data-theme="dark"] .st-wait{color:#fbbf24}
 :root[data-theme="dark"] .acct-chip.warn{background:rgba(120,53,15,.35);border-color:#b45309;color:#fcd34d}
 :root[data-theme="dark"] .acct-chip.err{background:rgba(136,19,55,.3);border-color:#9f1239;color:#fda4af}
+:root[data-theme="dark"] .quota-reserves{background:#0f172a;border-color:#1e293b;color:#cbd5e1}
 :root[data-theme="dark"] .quota-card{background:#0f172a;border-color:#1e293b}
 :root[data-theme="dark"] .quota-card.exhausted{border-color:#9f1239}
 :root[data-theme="dark"] .qc-users,:root[data-theme="dark"] .win-type,:root[data-theme="dark"] .win-fc{color:#94a3b8}
@@ -1617,7 +1625,36 @@ function renderQuotaCard(r,table){
     (acts?`<div class="qc-actions">${acts}</div>`:"")+
     (r.status_detail?detailsBlock(r.status_detail,"q:"+(r.anchor||r.id||r.name)):"")};
 }
-function renderQuotaSection(root,t){
+function reserveExpiryShort(iso){
+  if(!iso) return "";
+  const t=Date.parse(iso); if(!Number.isFinite(t)) return String(iso);
+  return new Date(t).toLocaleDateString(LOCALE,{timeZone:"Europe/Prague",day:"numeric",month:"numeric"});
+}
+function formatReserveBit(r){
+  if(!r||!r.provider) return "";
+  const exp=reserveExpiryShort(r.expires_at);
+  if(r.kind==="credit"){
+    const amt=r.remaining_usd!=null?Number(r.remaining_usd).toLocaleString(LOCALE,{maximumFractionDigits:0}):"?";
+    const money=(r.estimate?"~":"")+amt+" $";
+    const who=/api|kredit|credit/i.test(String(r.label||r.provider))?"Claude API":czLabel(r.label||r.provider);
+    return who+": "+money+(exp?" (do "+exp+")":"");
+  }
+  const n=Number(r.count); const count=Number.isFinite(n)?n:0;
+  if(r.actionable_by==="owner"){
+    return czLabel(r.provider||r.label)+": reset "+count+"×"+(exp?" (propadne "+exp+")":"")+" (klikni v claude.ai)";
+  }
+  return czLabel(r.provider||r.label)+": "+count+" "+plural(count,"reset","resety","resetů")+(exp?" (propadnou "+exp+")":"");
+}
+function formatReservesLine(list){
+  return (list||[]).map(formatReserveBit).filter(Boolean).join(" · ");
+}
+function renderQuotaReserves(root,reserves){
+  const el=q(root,".quota-reserves"); if(!el) return;
+  const line=formatReservesLine(reserves);
+  el.hidden=!line;
+  el.textContent=line?("Rezervy · "+line):"";
+}
+function renderQuotaSection(root,t,reserves){
   const rows=t.rows||[];
   const main=rows.filter(r=>!isEdgeQuota(r)), edge=rows.filter(r=>isEdgeQuota(r));
   const exh=rows.filter(r=>allBars(r).some(x=>!isUnavail(x.b)&&Number(x.b.percent)>=100)).length;
@@ -1628,6 +1665,7 @@ function renderQuotaSection(root,t){
   dot.className="svc-dot h-3 w-3 rounded-full shrink-0 "+look[0];
   cnt.className="agents-count ml-auto text-sm font-medium "+look[2];
   cnt.textContent=`${rows.length} ${plural(rows.length,"účet","účty","účtů")}`+(exh?` · ${exh} ${plural(exh,"vyčerpaný","vyčerpané","vyčerpaných")}`:"")+(t.stale?" · aktualizuji…":"");
+  if(reserves!==undefined) renderQuotaReserves(root,reserves);
   const cards=(main.length?main:rows).map(r=>renderQuotaCard(r,root.dataset.svc));
   if(edge.length&&main.length){
     const bits=edge.map(r=>{
@@ -2039,8 +2077,10 @@ function syncTables(box,list,all,d){
   }
   list.forEach((t,i)=>{
     const root=box.children[i], h=q(root,"h2"); if(h.textContent!==t.title) h.textContent=t.title; if(t.anchor&&root.id!==t.anchor) root.id=t.anchor;
-    if(sectionChanged("t:"+t.id,t.kind==="quota"?t:[t,d.columns])){
-      if(t.kind==="quota") renderQuotaSection(root,t); else renderAgents(root,t.rows,t,d.columns||[]);
+    const quotaSig=t.kind==="quota"?[t,i===0?d.reserves:null]:[t,d.columns];
+    if(sectionChanged("t:"+t.id,quotaSig)){
+      if(t.kind==="quota") renderQuotaSection(root,t,i===0?d.reserves||[]:undefined);
+      else renderAgents(root,t.rows,t,d.columns||[]);
     }
     initCollapse(root,t.id,all.indexOf(t)+1);
   });
@@ -2457,6 +2497,8 @@ SNAPSHOT_MAX_AGE_SECONDS = 900.0
 BACKGROUND_REFRESH_SECONDS = 30
 #: HA summary ``stale`` when cache age exceeds twice the idle background refresh interval.
 HA_STALE_AFTER_SECONDS = 2 * BACKGROUND_REFRESH_SECONDS
+#: Per-quota row older than 3× refresh (or bar/table STALE) → ``quotas[].stale`` in HA summary.
+HA_QUOTA_STALE_AFTER_SECONDS = 3 * BACKGROUND_REFRESH_SECONDS
 #: Only after this many consecutive background rebuild failures (with a stale cache) do we
 #: surface „Stav se nepodařilo obnovit“. A slow/timeouting plugin alone must not flip overall.
 STATE_REBUILD_FAIL_LIMIT = 3
@@ -2471,7 +2513,7 @@ _state_rebuild_failures = 0
 
 def _loading_state() -> dict:
     return {"agents": [], "agent_tables": [], "services": [], "plugins": [],
-            "plugin_errors": [], "columns": [], "resets": [], "forecasts": {},
+            "plugin_errors": [], "columns": [], "resets": [], "reserves": [], "forecasts": {},
             "queue": {}, "attention": [], "plugin_loading": True, "loading": True,
             "overall": {"level": "loading", "summary_cs": "Načítám…"}}
 
@@ -2651,6 +2693,68 @@ def _iso_utc(ts) -> str | None:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def collect_reserves(tables) -> list:
+    """Flatten validated ``row.reserves`` from plugin tables (invalid items already dropped)."""
+    out = []
+    for table in tables or []:
+        if not isinstance(table, dict):
+            continue
+        for row in table.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            items = row.get("reserves")
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                try:
+                    out.append(plugins.reserve_item(item))
+                except ValueError:
+                    continue
+                if len(out) >= 50:
+                    return out
+    return out
+
+
+def _ha_reserve(item: dict) -> dict:
+    """Allowlisted reserve for HA (same contract; strings already bounded)."""
+    return {k: item.get(k) for k in (
+        "kind", "provider", "label", "count", "remaining_usd", "initial_usd",
+        "expires_at", "actionable_by", "estimate",
+    )}
+
+
+def _quota_row_freshness(tables, source: str, label: str) -> tuple[bool, int | None]:
+    """``(stale, age_s)`` for one quota series; ``age_s`` floored to whole minutes."""
+    for table in tables or []:
+        if not isinstance(table, dict):
+            continue
+        table_stale = bool(table.get("stale"))
+        for row in table.get("rows") or []:
+            if not isinstance(row, dict) or str(row.get("name") or "") != source:
+                continue
+            age = row.get("age")
+            age_s = None
+            if type(age) in (int, float) and not isinstance(age, bool) and age >= 0:
+                age_s = int(age // 60) * 60
+            for cell in (row.get("cells") or {}).values():
+                for bar in (cell or {}).get("bars") or []:
+                    if str(bar.get("label") or "") != label:
+                        continue
+                    state = str(bar.get("state") or "").upper()
+                    stale = bool(
+                        table_stale
+                        or state in ("STALE", "ZASTARALÉ")
+                        or (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
+                    )
+                    return stale, age_s
+            stale = bool(
+                table_stale
+                or (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
+            )
+            return stale, age_s
+    return False, None
+
+
 def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dict:
     """Stable allowlisted JSON for Home Assistant REST sensors (no actions, paths, or secrets)."""
     now = time.time() if now is None else now
@@ -2665,15 +2769,16 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
     for f in data.get("forecasts") or []:
         if isinstance(f, dict) and f.get("source") and f.get("label"):
             forecasts[(str(f["source"]), str(f["label"]))] = f
+    tables = data.get("agent_tables") or []
     quotas = []
-    for item in quota.series(data.get("agent_tables") or [], data.get("agents") or []):
+    for item in quota.series(tables, data.get("agents") or []):
         used = item.get("used")
         if used is None:
             continue
         used_f = float(used)
         rem = None
         # Prefer remaining from the live bar when series came from a table row.
-        for t in data.get("agent_tables") or []:
+        for t in tables:
             for r in t.get("rows") or []:
                 if str(r.get("name") or "") != item["source"]:
                     continue
@@ -2686,7 +2791,8 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
         if rem is None:
             rem = max(0.0, 100.0 - used_f)
         fc = forecasts.get((item["source"], item["label"])) or {}
-        quotas.append({
+        q_stale, age_s = _quota_row_freshness(tables, item["source"], item["label"])
+        entry = {
             "provider": item["source"],
             "window": item["label"],
             "used_pct": round(used_f, 2),
@@ -2694,7 +2800,11 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
             "reset_at": _iso_utc(item.get("reset_at")),
             "exhausted": bool(used_f >= 100.0 or fc.get("exhausted")),
             "will_exhaust_before_reset": bool(fc.get("will_exhaust_before_reset")),
-        })
+            "stale": q_stale,
+        }
+        if age_s is not None:
+            entry["age_s"] = age_s
+        quotas.append(entry)
     agents = []
     for a in data.get("agents") or []:
         if not isinstance(a, dict) or not a.get("name"):
@@ -2727,12 +2837,22 @@ def build_ha_summary(data: dict, age: float, *, now: float | None = None) -> dic
     gen = data.get("time")
     generated_at = _iso_utc(gen) if type(gen) in (int, float) else _iso_utc(now)
     stale = bool(data.get("stale") or data.get("loading") or age > HA_STALE_AFTER_SECONDS)
+    raw_reserves = data.get("reserves")
+    if not isinstance(raw_reserves, list):
+        raw_reserves = collect_reserves(tables)
+    reserves = []
+    for item in raw_reserves:
+        try:
+            reserves.append(_ha_reserve(plugins.reserve_item(item)))
+        except ValueError:
+            continue
     return {
         "schema": HA_SUMMARY_SCHEMA,
         "overall": level,
         "attention_count": int(attention_count),
         "critical_count": int(critical_count),
         "quotas": quotas,
+        "reserves": reserves,
         "agents": agents,
         "services": services,
         "queue": {
@@ -2801,7 +2921,8 @@ def _state_data() -> dict:
         t.setdefault("anchor", "tabulka-" + _anchor_slug(t.get("id") or t.get("title")))
     data = {"time": int(time.time()), "agents": agents,
             "agent_tables": agent_tables,
-            "resets": resets, "forecasts": forecasts,
+            "resets": resets, "reserves": collect_reserves(agent_tables),
+            "forecasts": forecasts,
             "columns": _merge_columns_by_title(extra['columns']),
             "plugin_errors": extra['errors'], "plugins": extra['plugins'],
             "plugin_loading": extra.get('loading', False),
