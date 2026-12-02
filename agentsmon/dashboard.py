@@ -2498,9 +2498,12 @@ BACKGROUND_REFRESH_SECONDS = 30
 #: HA summary ``stale`` when cache age exceeds twice the idle background refresh interval.
 HA_STALE_AFTER_SECONDS = 2 * BACKGROUND_REFRESH_SECONDS
 #: Per-quota row older than 3× refresh (or bar/table STALE) → ``quotas[].stale`` in HA summary.
-# Fallback only: plugins mark their own bars STALE per provider poll interval (Claude polls every
-# 5 min), so the dashboard age check must exceed the slowest healthy poll.
+# Freshness has ONE source of truth: the plugin, which knows each provider's poll interval
+# (Cursor 90 s, Claude 5 min, Vertex/GitHub 30 min) and marks its bars STALE. The dashboard
+# only (a) uses this age fallback for bars that carry no state and (b) applies a hard ceiling
+# so a plugin bug can never present day-old numbers as current.
 HA_QUOTA_STALE_AFTER_SECONDS = 15 * 60
+HA_QUOTA_HARD_STALE_SECONDS = 6 * 3600
 #: Only after this many consecutive background rebuild failures (with a stale cache) do we
 #: surface „Stav se nepodařilo obnovit“. A slow/timeouting plugin alone must not flip overall.
 STATE_REBUILD_FAIL_LIMIT = 3
@@ -2744,11 +2747,13 @@ def _quota_row_freshness(tables, source: str, label: str) -> tuple[bool, int | N
                     state = str(bar.get("state") or "").upper()
                     # table["stale"] only means "served while a refresh runs"; it says nothing
                     # about the age of this row's data, so it must not flap the flag.
-                    stale = bool(
-                        state in ("STALE", "ZASTARALÉ")
-                        or (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
-                    )
-                    return stale, age_s
+                    numeric_age = type(age) in (int, float) and not isinstance(age, bool)
+                    if state:
+                        stale = state in ("STALE", "ZASTARALÉ") or (
+                            numeric_age and age > HA_QUOTA_HARD_STALE_SECONDS)
+                    else:
+                        stale = numeric_age and age > HA_QUOTA_STALE_AFTER_SECONDS
+                    return bool(stale), age_s
             stale = bool(
                 (type(age) in (int, float) and age > HA_QUOTA_STALE_AFTER_SECONDS)
             )

@@ -336,7 +336,8 @@ class QuotaFreshnessTableRefresh(unittest.TestCase):
 
     def test_old_or_stale_bar_still_stale(self):
         old = d.HA_QUOTA_STALE_AFTER_SECONDS + 5
-        self.assertTrue(d._quota_row_freshness(self._table(True, old), "Codex", "5h")[0])
+        self.assertTrue(d._quota_row_freshness(self._table(True, old, state=""), "Codex", "5h")[0])
+        self.assertTrue(d._quota_row_freshness(self._table(True, d.HA_QUOTA_HARD_STALE_SECONDS + 5), "Codex", "5h")[0])
         self.assertTrue(d._quota_row_freshness(self._table(False, 10, "STALE"), "Codex", "5h")[0])
 
 
@@ -350,5 +351,22 @@ class QuotaFreshnessSlowProviders(unittest.TestCase):
     def test_five_minute_poll_age_is_fresh(self):
         self.assertFalse(d._quota_row_freshness(self._t(299), "Claude", "Claude 5h")[0])
 
-    def test_quarter_hour_without_update_is_stale(self):
-        self.assertTrue(d._quota_row_freshness(self._t(16 * 60), "Claude", "Claude 5h")[0])
+    def test_quarter_hour_without_update_is_stale_when_bar_has_no_state(self):
+        t = self._t(16 * 60)
+        t[0]["rows"][0]["cells"]["w"]["bars"][0]["state"] = ""
+        self.assertTrue(d._quota_row_freshness(t, "Claude", "Claude 5h")[0])
+
+
+
+class QuotaFreshnessTrustsPluginState(unittest.TestCase):
+    """Vertex/GitHub poll every 30 min: a plugin-OK bar must not be flagged stale by the dashboard."""
+
+    def _t(self, age, state="OK"):
+        return [{"rows": [{"name": "Vertex AI", "age": age, "cells": {"w": {"bars": [
+            {"label": "GCP Bonus", "percent": 41.0, "remaining": 59.0, "state": state}]}}}]}]
+
+    def test_thirty_minute_poll_with_ok_state_is_fresh(self):
+        self.assertFalse(d._quota_row_freshness(self._t(28 * 60), "Vertex AI", "GCP Bonus")[0])
+
+    def test_plugin_stale_state_wins(self):
+        self.assertTrue(d._quota_row_freshness(self._t(60, "STALE"), "Vertex AI", "GCP Bonus")[0])
