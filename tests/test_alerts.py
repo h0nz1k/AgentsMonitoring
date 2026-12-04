@@ -535,5 +535,25 @@ class AbruptExhaustion(Base):
         self.run_eval([item(3)])
         self.run_eval([item(100)], now=NOW + 300)
         self.run_eval([item(100)], now=NOW + 600)
-        self.run_eval([item(100)], now=NOW + 900)
+        self.assertEqual(self.sent, [])
+        self.run_eval([item(100)], now=NOW + 300 + alerts.SPIKE_CONFIRM_SECONDS)
+        self.run_eval([item(100)], now=NOW + 600 + alerts.SPIKE_CONFIRM_SECONDS)
         self.assertEqual(sum("Vyčerpáno" in m for m in self.sent), 1)
+
+    def test_two_spike_readings_after_window_start_are_ignored(self):
+        # 2026-12-04 13:10–13:28: 0 % (new window) → 100 % at 13:22 and 13:27 → 2 %.
+        self.run_eval([item(0)])
+        self.run_eval([item(100)], now=NOW + 720)
+        self.run_eval([item(100)], now=NOW + 1020)
+        self.run_eval([item(2)], now=NOW + 1080)
+        self.run_eval([item(3)], now=NOW + 4000)
+        self.assertEqual(self.sent, [])
+
+    def test_forty_minute_spike_is_ignored(self):
+        # 2026-12-04 03:44–04:25: 100 % every 5 min for 41 min, then 1 %.
+        self.run_eval([item(0)])
+        for k in range(10):
+            self.run_eval([item(100)], now=NOW + 300 + k * 300)
+        self.run_eval([item(1)], now=NOW + 300 + 41 * 60)
+        self.run_eval([item(1)], now=NOW + 8000)
+        self.assertEqual(self.sent, [])

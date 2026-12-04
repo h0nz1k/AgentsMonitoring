@@ -341,10 +341,13 @@ def item_thresholds(thresholds: list, it: dict) -> list:
 
 
 # A window that jumps from below every threshold straight to 100 % between two readings is far
-# more often a transient upstream answer (Anthropic reported 100 % for 5–35 min during a 429
-# burst while real usage stayed at 1–3 %) than real exhaustion. Such a jump must be confirmed
-# by a reading at least this much later before "Vyčerpáno" is sent.
-SPIKE_CONFIRM_SECONDS = 240
+# more often a transient upstream answer than real exhaustion: the Anthropic usage API reported
+# 100 % for 5–41 min right after a new 5h window started while real usage stayed at 1–3 % (and
+# Claude kept answering). Two readings 5 min apart were both 100 %, so a one-reading confirmation
+# is not enough. Such a jump must hold for this long before "Vyčerpáno" is sent; any lower
+# reading cancels it. Real exhaustion climbs through the 80/95 % thresholds first and is not
+# delayed by this rule.
+SPIKE_CONFIRM_SECONDS = 90 * 60
 
 
 def evaluate(s: dict, items: list, forecasts: list, now: float) -> list:
