@@ -340,6 +340,13 @@ def item_thresholds(thresholds: list, it: dict) -> list:
     return sorted(set(thresholds) | {100.0})
 
 
+# A window that jumps from below every threshold straight to 100 % between two readings is far
+# more often a transient upstream answer (Anthropic reported 100 % for 5–35 min during a 429
+# burst while real usage stayed at 1–3 %) than real exhaustion. Such a jump must be confirmed
+# by a reading at least this much later before "Vyčerpáno" is sent.
+SPIKE_CONFIRM_SECONDS = 240
+
+
 def evaluate(s: dict, items: list, forecasts: list, now: float) -> list:
     """Apply the quota rules to *items*; buffer the resulting events (same transaction). Returns them."""
     thresholds = sorted(float(t) for t in s.get("thresholds") or [] if type(t) in (int, float))
@@ -367,6 +374,17 @@ def evaluate(s: dict, items: list, forecasts: list, now: float) -> list:
             new = dict(st)
             ev = None
             key = f"{it['source']}\x1f{it['label']}"
+            mk = "spike:" + key
+            if used >= 100 and not sub and st["level"] < lowest:
+                first = c.execute("SELECT value FROM alert_meta WHERE key=?", (mk,)).fetchone()
+                if first is None:
+                    c.execute("INSERT OR REPLACE INTO alert_meta(key,value) VALUES(?,?)", (mk, int(now)))
+                    continue                        # abrupt jump: wait for a confirming reading
+                if now - int(first[0]) < SPIKE_CONFIRM_SECONDS:
+                    continue
+                c.execute("DELETE FROM alert_meta WHERE key=?", (mk,))
+            elif used < 100:
+                c.execute("DELETE FROM alert_meta WHERE key=?", (mk,))
             if crossed > st["level"] and sub:
                 ev = {"kind": "exhausted", "key": key, "critical": True, "text": line_cap(it, now, tz)}
                 new["level"] = crossed

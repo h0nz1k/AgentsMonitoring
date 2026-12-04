@@ -132,6 +132,8 @@ class Rules(Base):
     def test_exhausted_message(self):
         self.run_eval([item(10)])
         self.run_eval([item(100)], now=NOW + 60)
+        self.assertEqual(self.sent, [])                    # abrupt jump waits for confirmation
+        self.run_eval([item(100)], now=NOW + 60 + alerts.SPIKE_CONFIRM_SECONDS)
         self.assertIn("🛑 Vyčerpáno\n• Codex · agentops 7d · reset 04.11 07:02", self.sent[0])
 
     def test_capacity_back_after_reset_once(self):
@@ -275,6 +277,9 @@ class Digest(Base):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(body(self.sent[0]), ["Codex · agentops s0: 81 %", "Codex · agentops s1: 96 %"])
         self.run_eval([item(81, label="s0"), item(96, label="s1"), item(100, label="s2")], now=NOW + 180, cfg=DIGEST)
+        self.assertEqual(len(self.sent), 1)                 # abrupt 10 → 100 %: waits for confirmation
+        self.run_eval([item(81, label="s0"), item(96, label="s1"), item(100, label="s2")],
+                      now=NOW + 180 + alerts.SPIKE_CONFIRM_SECONDS, cfg=DIGEST)
         self.assertEqual(len(self.sent), 2)                 # exhausted: immediate even right after a flush
         self.assertIn("🛑 Vyčerpáno", self.sent[1])
 
@@ -286,6 +291,9 @@ class Digest(Base):
         self.run_eval([item(96, label="s0"), item(10, label="s1"), item(10, label="s2")], now=night + 4000, cfg=DIGEST)
         self.assertEqual(self.sent, [])                     # >= 95 % is held during quiet hours
         self.run_eval([item(96, label="s0"), item(100, label="s1"), item(10, label="s2")], now=night + 4060, cfg=DIGEST)
+        self.assertEqual(self.sent, [])                     # abrupt 10 → 100 %: waits for confirmation
+        self.run_eval([item(96, label="s0"), item(100, label="s1"), item(10, label="s2")],
+                      now=night + 4060 + alerts.SPIKE_CONFIRM_SECONDS, cfg=DIGEST)
         self.assertEqual(len(self.sent), 1)                 # 100 % goes out, together with the buffer
         self.assertEqual(len(body(self.sent[0])), 2)
         self.run_eval([item(96, label="s0"), item(100, label="s1"), item(85, label="s2")], now=night + 5000, cfg=DIGEST)
@@ -504,3 +512,28 @@ class Redesign003Rules(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class AbruptExhaustion(Base):
+    """A single implausible 100 % reading (upstream 429 burst) must not send "Vyčerpáno"."""
+
+    def test_single_spike_is_ignored(self):
+        self.run_eval([item(3)])
+        self.run_eval([item(100)], now=NOW + 300)
+        self.run_eval([item(3)], now=NOW + 600)
+        self.run_eval([item(4)], now=NOW + 4000)
+        self.assertEqual(self.sent, [])
+
+    def test_gradual_exhaustion_is_immediate(self):
+        self.run_eval([item(10)])
+        self.run_eval([item(85)], now=NOW + 60)
+        self.run_eval([item(100)], now=NOW + 60 + 3700)
+        self.assertTrue(any("Vyčerpáno" in m for m in self.sent))
+
+    def test_confirmed_spike_alerts_once(self):
+        self.run_eval([item(3)])
+        self.run_eval([item(100)], now=NOW + 300)
+        self.run_eval([item(100)], now=NOW + 600)
+        self.run_eval([item(100)], now=NOW + 900)
+        self.assertEqual(sum("Vyčerpáno" in m for m in self.sent), 1)
