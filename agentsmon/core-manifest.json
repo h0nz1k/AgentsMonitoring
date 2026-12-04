@@ -1,5 +1,5 @@
 {
-  "content_id": "6de87d5a6abf7e2a73b7a9cbb64d6fcf4016c36230c48a526490fe19a2e59007",
+  "content_id": "a0b2ab61f0ae25c3289d0ed11bb6aa47059512f7a29c720cd6d12f26edabec04",
   "files": {
     "__init__.py": "39e4ac1681bd607554cdda2c2c48ee781bf9fedf9da5cbf2c2fec2ae3c0d47cd",
     "__main__.py": "5141a43a820decea25d52515be4f2567b992176a81008b1b6532cedbbe574808",
@@ -22,7 +22,7 @@
     "probe.py": "a9c2a23163ce7072cbc3f0fdd3dcdfc87ad0cdca9636523b911085b797e40ee6",
     "quota.py": "33b47e8c5808021d8385ccf7b6ec7965dae253e0a1d04c1692d4e1612ec1e45b",
     "restarter.py": "90e18202d5360798ac8a9bba956cf5a11f7475248941674cc1fde20a0456ab91",
-    "service.py": "009e48bef7b9bc705b42b32bb6aeecb8ed5979c3104a01498e3a9a5bbcf8763c",
+    "service.py": "6cc3ee9c77fb74b172917fd370dd5d7d1f5a8e90d3ba4da57494a9890bcbefff",
     "static/dashboard.css": "f2b81162acaf4d1bc12f3c0f6794676a42eb172d699ad3b79d9ee3440aa660b7",
     "static/logos/LICENSE.md": "9d42b70e93b6ff0d4b0972e9a68516c35bbd7f5883ce0b776a736196d8dc9139",
     "static/logos/anthropic.svg": "1cc599f6ebce2016dc388cf84e54a52c6b13487655c7e243554d654c7bce1882",
@@ -39,6 +39,6 @@
     "wizard.py": "558b0f1a3699e87d7cafd48abd8ca3eeeb198cb4a7d9ccb0ae054d84dc1d86fe",
     "workqueue.py": "30c3b8fb7f3b93f31e337c0c56d120f7b38153b9a3ca73e307cffd5378cabb33"
   },
-  "release": "v0.3.14-alerts-spike-confirm",
+  "release": "v0.3.14-launcher-reboot-race",
   "version": "0.3.14"
 }
