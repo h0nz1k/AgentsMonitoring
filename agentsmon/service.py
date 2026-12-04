@@ -62,7 +62,15 @@ PIDFILE="{state}/dashboard.pid"
 # Single supervisor: when the {SYSTEMD_UNIT} systemd user unit is enabled it owns the dashboard; this
 # launcher then only runs keepalive (only a unit serving this same state dir counts). (2026-11-08: after a reboot this cron line won the port race with a
 # stale checkout and the unit crash-looped on "Address already in use".)
-if command -v systemctl >/dev/null 2>&1 && systemctl --user is-enabled --quiet {SYSTEMD_UNIT} 2>/dev/null \\
+# The bus check alone is not enough: at @reboot the user manager is often not up yet, systemctl
+# fails, and this line won the port again (2026-12-03: unit crash-looped 8 700× for 9 h while a
+# cron-started process served code that never saw later deploys). An enabled unit file on disk
+# for this state dir also counts as the owner.
+UNIT_DIR="$HOME/.config/systemd/user"
+if ls "$UNIT_DIR"/*.wants/{SYSTEMD_UNIT} >/dev/null 2>&1 \\
+   && grep -q "AGENTSMON_STATE={state}\\( \\|$\\)" "$UNIT_DIR/{SYSTEMD_UNIT}" 2>/dev/null; then
+  :
+elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-enabled --quiet {SYSTEMD_UNIT} 2>/dev/null \\
    && systemctl --user show -p Environment {SYSTEMD_UNIT} 2>/dev/null | grep -q "AGENTSMON_STATE={state}\\( \\|$\\)"; then
   :
 elif ! ( [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null ) \\
